@@ -9,7 +9,7 @@
     "lint": "eslint",
     "test": "tsx --test tests/*.test.ts",
     "build:pages": "node scripts/build-pages.mjs",
-    "test:pages": "node --test tests/pages.test.mjs",
+    "test:pages": "node --test tests/pages.test.mjs tests/pricing.test.mjs",
     "db:migrate": "tsx --env-file=.env.local scripts/migrate.ts"
   },
   "dependencies": {

@@ -4,16 +4,22 @@ MVP de un control plane para agentes: Next.js/TypeScript, PostgreSQL y un adapta
 
 ## GitHub Pages
 
-La pagina publica esta en `static-site/`: HTML, CSS, SVG y un script pequeno para copiar los comandos. No necesita instalar paquetes, no carga fuentes o scripts externos y funciona bajo una ruta de repositorio como `https://asancheza.github.io/agent-harbor/`.
+La pagina publica esta en `static-site/`: HTML y CSS sin framework, con scripts pequenos para tema y copia. Comparte los tokens de `src/styles/theme.css` con el dashboard: paletas Linear/Linear Light de kube-commander, Inter local, bordes finos y superficies neutras. Arranca en oscuro y permite guardar la eleccion de tema. La fuente conserva su licencia SIL OFL en `public/design/Inter-LICENSE.txt`. No carga fuentes o scripts externos y funciona bajo una ruta de repositorio como `https://asancheza.github.io/agent-harbor/`.
 
 ```sh
 npm run test:pages
 npm run build:pages
 ```
 
-El resultado en `dist-pages/` contiene exclusivamente los cuatro archivos publicos y `.nojekyll`; no incluye backend, dependencias ni `.env.local`. Publica ese contenido en la rama `gh-pages` y configura **Settings > Pages > Deploy from a branch > gh-pages > / (root)** en `github.com/asancheza/agent-harbor`. No necesita un workflow personalizado ni permisos de escritura de workflows.
+El resultado en `dist-pages/` contiene exclusivamente la pagina, los estilos compartidos, scripts y assets de `design/`, junto a `.nojekyll`; no incluye backend, dependencias ni `.env.local`. Publica ese contenido en la rama `gh-pages` y configura **Settings > Pages > Deploy from a branch > gh-pages > / (root)** en `github.com/asancheza/agent-harbor`. No necesita un workflow personalizado ni permisos de escritura de workflows. Cuando actualices el sitio, elimina de la rama de publicacion cualquier asset que ya no forme parte del build.
 
 GitHub Pages no ejecuta Node.js, PostgreSQL ni la API. Las vistas de terminal son ilustrativas y estan etiquetadas como tales. El dashboard funcional se ejecuta por separado siguiendo la guia de abajo.
+
+### Propuesta de valor y comparativas
+
+El ahorro defendible es reducir horas de computo reservado en idle, no usar menos CPU por tarea ni tener una tarifa propia menor a Agent37. El calculador de la pagina compara el mismo runtime siempre encendido con una politica de reposo: incluye el disco retenido durante 730 horas, cinco minutos de idle por sesion y redondeo de minutos. La fuente y todas las exclusiones se muestran junto a los resultados.
+
+`static-site/pricing.mjs` conserva una instantanea de tarifas publicas consultadas el 20 de diciembre de 2026. La tabla incluye Agent37 directo (mismo precio que el runtime de Harbor), E2B y Daytona, con limites de planes, sesiones y unidades GB/GiB visibles. No es una comparativa de throughput, de CPU ejecutada ni una factura completa; no incluye el control plane, modelos, trafico, herramientas o impuestos. Actualiza las tarifas desde sus fuentes antes de usarla para decidir una compra.
 
 ## Inicio
 

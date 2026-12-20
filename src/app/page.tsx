@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import Link from "next/link";
+import ThemeToggle from "@/components/theme-toggle";
 import { templates, type DashboardData, type Run, type Sandbox } from "@/lib/contracts";
 
 type View = "sandboxes" | "templates" | "activity" | "settings";
@@ -177,7 +178,7 @@ export default function Home() {
       </aside>
 
       <main>
-        <header className="topbar"><span>Workspace <span className="separator">/</span> <strong>{({ sandboxes: "Sandboxes", templates: "Plantillas", activity: "Actividad", settings: "Configuración" })[view]}</strong></span><div className="topbar-right"><span className="runtime-indicator"><i className={ready ? "connected" : ""} />{ready ? "Runtime configurado" : "Runtime sin conectar"}</span><span className="beta">MVP</span></div></header>
+        <header className="topbar"><span>Workspace <span className="separator">/</span> <strong>{({ sandboxes: "Sandboxes", templates: "Plantillas", activity: "Actividad", settings: "Configuración" })[view]}</strong></span><div className="topbar-right"><span className="runtime-indicator"><i className={ready ? "connected" : ""} />{ready ? "Runtime configurado" : "Runtime sin conectar"}</span><span className="beta">MVP</span><ThemeToggle /></div></header>
         <div className="content">
           {error && <div className="alert error" role="alert"><span>{error}</span><button aria-label="Cerrar error" onClick={() => setError("")}><Icon name="close" size={16} /></button></div>}
           {notice && <div className="alert notice" role="status">{notice}</div>}
@@ -195,13 +196,13 @@ export default function Home() {
               <Metric icon="terminal" label="Comandos recientes" value={String(runs.length)} detail="Últimos 30 resultados persistidos" />
             </div>
             <div className="resource-toolbar"><h2>Tus sandboxes <span>{sandboxes.length}</span></h2><div><input aria-label="Buscar sandboxes" placeholder="Buscar nombre o proyecto…" value={filter} onChange={(event) => setFilter(event.target.value)} /><button className="button small" disabled={busy} onClick={() => perform(reload)}><Icon name="refresh" size={15} />Actualizar lista</button></div></div>
-            {filtered.length > 0 ? <div className="sandbox-grid">{filtered.map((sandbox) => <article className={`sandbox-card ${selected?.id === sandbox.id ? "selected" : ""}`} key={sandbox.id}>
-              <div className="card-top"><span className="template-mark">{templates.find((item) => item.id === sandbox.template)?.mark ?? ">_"}</span><Status status={sandbox.status} /></div>
-              <h3><button onClick={() => { setSelected(sandbox); setOutput(null); setPreview(""); }}>{sandbox.name}</button></h3><p>{sandbox.project} <span>·</span> {templates.find((item) => item.id === sandbox.template)?.name}</p>
-              <div className="resource-spec"><span>2 vCPU</span><span>4 GB RAM</span><span>4 GB disk</span></div>
-              <div className="card-footer"><span><Icon name="clock" size={13} /> Reposo tras 5 min</span><button aria-label={`Abrir ${sandbox.name}`} onClick={() => { setSelected(sandbox); setOutput(null); setPreview(""); }}><Icon name="arrow" size={17} /></button></div>
-              {sandbox.error && <p className="card-error">{sandbox.error}</p>}
-            </article>)}</div> : <div className="empty-state"><div className="empty-illustration"><div className="orbit orbit-one" /><div className="orbit orbit-two" /><span><Icon name="cube" size={40} /></span><i className="spark spark-one" /><i className="spark spark-two" /></div><span className="eyebrow">READY WHEN YOU ARE</span><h2>{filter ? "Ningún resultado." : "Tu próxima idea empieza aquí."}</h2><p>{filter ? "Prueba otro nombre o proyecto." : "Crea un entorno, conecta tus herramientas y deja que tu agente trabaje. Tus archivos estarán aquí cuando vuelvas."}</p>{!filter && <button className="button primary" disabled={!ready || busy} onClick={() => openCreate()}><Icon name="plus" size={16} />Crear tu primer sandbox</button>}<div className="empty-features"><span><Icon name="lock" size={14} />Aislamiento del proveedor</span><span><Icon name="leaf" size={14} />Auto-sleep</span><span><Icon name="terminal" size={14} />Tu harness</span></div></div>}
+            {filtered.length > 0 ? <div className="table-wrap"><table className="resource-table"><caption className="sr-only">Sandboxes del workspace</caption><thead><tr><th scope="col">Nombre / proyecto</th><th scope="col">Estado</th><th scope="col">Plantilla</th><th scope="col">Recursos</th><th scope="col">Acciones</th></tr></thead><tbody>{filtered.map((sandbox) => <tr className={selected?.id === sandbox.id ? "selected" : ""} key={sandbox.id}>
+              <td><button className="name-button" onClick={() => { setSelected(sandbox); setOutput(null); setPreview(""); }}>{sandbox.name}</button><small>{sandbox.project}</small>{sandbox.error && <p className="card-error">{sandbox.error}</p>}</td>
+              <td><Status status={sandbox.status} /></td>
+              <td>{templates.find((item) => item.id === sandbox.template)?.name}</td>
+              <td><div className="resource-spec"><span>2 vCPU</span><span>4 GB RAM</span><span>4 GB disk</span></div></td>
+              <td><button className="button small" aria-label={`Inspeccionar ${sandbox.name}`} onClick={() => { setSelected(sandbox); setOutput(null); setPreview(""); }}>Inspeccionar <Icon name="arrow" size={14} /></button></td>
+            </tr>)}</tbody></table></div> : <div className="empty-state"><div className="empty-illustration"><span><Icon name="cube" size={28} /></span></div><span className="eyebrow">PERSONAL WORKSPACE</span><h2>{filter ? "Ningún resultado." : "Tu próximo entorno empieza aquí."}</h2><p>{filter ? "Prueba otro nombre o proyecto." : "Crea un entorno, conecta tus herramientas y deja que tu agente trabaje. Tus archivos estarán aquí cuando vuelvas."}</p>{!filter && <button className="button primary" disabled={!ready || busy} onClick={() => openCreate()}><Icon name="plus" size={16} />Crear tu primer sandbox</button>}<div className="empty-features"><span><Icon name="lock" size={14} />Aislamiento del proveedor</span><span><Icon name="leaf" size={14} />Auto-sleep</span><span><Icon name="terminal" size={14} />Tu harness</span></div></div>}
 
             {selected && <section className="detail-panel">
               <div className="detail-heading"><div><span className="eyebrow">{selected.project}</span><h2>{selected.name}</h2><code>{selected.provider_id ?? selected.id}</code></div><div className="detail-actions"><button className="button small" disabled={busy || !ready || !selected.provider_id} onClick={() => lifecycle(selected, "inspect")}><Icon name="refresh" size={14} />Consultar estado</button>{["stopped", "sleeping"].includes(selected.status) && <button className="button small" disabled={busy || !ready} onClick={() => lifecycle(selected, "start")}>Iniciar</button>}<button className="button small" disabled={busy || !ready || !selected.provider_id} onClick={() => lifecycle(selected, "stop")}>Detener</button><button className="button danger small" disabled={busy || !ready || !selected.provider_id} onClick={() => lifecycle(selected, "delete")}>Eliminar</button></div></div>
