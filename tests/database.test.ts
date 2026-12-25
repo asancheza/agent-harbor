@@ -23,6 +23,9 @@ test("PostgreSQL integration: persistence, quotas, recovery and HTTP access", { 
     return { action: "create", requestId, name: `test-${requestId.slice(0, 8)}`, project: "harbor-integration", template: "agent37-base" };
   };
   const adapter: SandboxProvider = {
+    name: "agent37",
+    async ready() { return true; },
+    async egress() { return []; },
     async create(request) { return { id: request.requestId.replaceAll("-", "").slice(0, 10), status: "running" }; },
     async inspect(id) { return { id, status: "running" }; },
     async lifecycle(id, action) { return { id, status: action === "delete" ? "deleted" : action === "stop" ? "stopped" : "running" }; },
@@ -139,6 +142,32 @@ test("PostgreSQL integration: persistence, quotas, recovery and HTTP access", { 
       await db().query("UPDATE harbor_sandboxes SET created_at=now()-interval '24 hours' WHERE id=$1", [stale.requestId]);
       await assert.rejects(act(stale, adapter), (error: unknown) => error instanceof AppError && error.code === "create_expired");
       await cleanup();
+    });
+
+    await t.test("the stored provider and egress policy survive retries; pending Docker creates can be discarded", async () => {
+      const create = { ...input(), egress: ["example.com"] };
+      const removed: string[] = [];
+      const docker: SandboxProvider = {
+        ...adapter, name: "docker",
+        async create() { throw new AppError("Outcome unknown", 502, "provider_uncertain"); },
+        async lifecycle(id, action) { removed.push(`${action}:${id}`); return { id, status: "deleted" }; },
+      };
+      await assert.rejects(act(create, docker), AppError);
+      const pending = (await dashboard()).sandboxes[0];
+      assert.equal(pending.provider, "docker");
+      assert.deepEqual(pending.egress, ["example.com"]);
+      await assert.rejects(act({ ...create, egress: ["example.com", "github.com"] }, docker), (error: unknown) => error instanceof AppError && error.code === "idempotency_conflict");
+      await act({ action: "delete", id: create.requestId }, docker);
+      assert.deepEqual(removed, [`delete:harbor-${create.requestId}`]);
+      assert.equal((await dashboard()).sandboxes.length, 0);
+      await cleanup();
+    });
+
+    await t.test("requests a provider cannot fulfil do not consume quota", async () => {
+      const unused = { ...adapter, async create() { throw new Error("must not be called"); } };
+      await assert.rejects(act({ ...input(), egress: ["example.com"] }, unused), (error: unknown) => error instanceof AppError && error.code === "egress_unsupported");
+      await assert.rejects(act({ ...input(), template: "agent37-codex" }, { ...unused, name: "docker" }), (error: unknown) => error instanceof AppError && error.code === "template_unsupported");
+      assert.equal((await dashboard()).sandboxes.length, 0);
     });
 
     await t.test("HTTP login, cookie, logout, bearer access and origin enforcement use the real schema", async () => {

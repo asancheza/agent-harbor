@@ -140,6 +140,15 @@ h2 { margin: 8px 0 12px; font-size: 16px; font-weight: 550; line-height: 1.5; le
 .files-panel input, .files-panel textarea { width: 100%; margin-bottom: 16px; font-family: ui-monospace, monospace; font-size: 12px; }
 .files-panel > div { display: flex; flex-wrap: wrap; gap: 9px; }
 .preview-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 17px 20px; border-bottom: 1px solid var(--border); }
+.network-panel { padding: 17px 20px; border-bottom: 1px solid var(--border); font-size: 12px; }
+.network-heading { display: flex; align-items: center; gap: 12px; }
+.network-heading > div { flex: 1; min-width: 0; }
+.network-heading p { margin: 3px 0 0; color: var(--muted); overflow-wrap: anywhere; }
+.network-panel ul { list-style: none; margin: 14px 0 0; padding: 0; max-height: 220px; overflow-y: auto; }
+.network-panel li { display: flex; flex-wrap: wrap; gap: 6px 12px; padding: 7px 0; border-top: 1px solid var(--border); }
+.network-panel li code { flex: 1; overflow-wrap: anywhere; }
+.network-panel li span { width: 70px; font-weight: 600; }
+.network-panel small { color: var(--muted); }
 .preview-toolbar label { font-size: 11px; color: var(--muted); }
 .preview-toolbar input { width: 76px; font-size: 11px; padding: 6px 8px; }
 .detail-note { padding: 14px 20px; margin: 0; color: var(--muted); font-size: 10px; }

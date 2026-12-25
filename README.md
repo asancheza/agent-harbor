@@ -1,6 +1,6 @@
 # Agent Harbor
 
-MVP de un control plane para agentes: Next.js/TypeScript, PostgreSQL y un adaptador REST de Agent37. Marca e interfaz propias; no es infraestructura de sandbox independiente ni una plataforma multi-tenant.
+MVP de un control plane para agentes: Next.js/TypeScript, PostgreSQL y dos runtimes intercambiables: Agent37 (alojado) o Docker en tu propio host, con red denegada por defecto. Marca e interfaz propias; no es una plataforma multi-tenant.
 
 ## GitHub Pages
 
@@ -36,7 +36,8 @@ Edita `.env.local`:
 - `ADMIN_PASSWORD`: al menos 12 caracteres; usa una contrasena aleatoria.
 - `AUTH_SECRET`: al menos 32 caracteres aleatorios. Puedes generar uno con `openssl rand -hex 32`.
 - `APP_ORIGIN`: origen exacto del navegador, por ejemplo `http://localhost:3000`.
-- `AGENT37_API_KEY`: clave de tu workspace de Agent37, con saldo para crear instancias.
+- `HARBOR_PROVIDER`: `agent37` (predeterminado) o `docker`. Decide el runtime de los sandboxes nuevos; los existentes conservan el suyo.
+- `AGENT37_API_KEY`: solo con Agent37. Clave de tu workspace de Agent37, con saldo para crear instancias.
 - `CONTROL_API_KEY`: opcional, secreto distinto para clientes backend.
 - `MAX_SANDBOXES`: cuota de instancias, predeterminada 3; incluye detenidas y creaciones no confirmadas.
 
@@ -49,7 +50,42 @@ npm run dev
 
 Abre `http://localhost:3000`. Sin configuracion, puedes ver el dashboard vacio y las instrucciones, pero no consultar datos ni ejecutar operaciones. No hay recursos, saldos, ejecuciones o ahorros simulados. Inicia sesion con la contrasena del operador para conectar el workspace.
 
+## Runtime Docker propio
+
+Ejecuta los sandboxes en tu host, sin cuenta ni coste de proveedor. Requiere Docker Engine 28+ para usar la allowlist de red.
+
+```sh
+npm run sandbox:image            # construye agent-harbor-runtime:latest
+# En .env.local: HARBOR_PROVIDER=docker
+npm run db:migrate && npm run dev
+```
+
+Cada sandbox es un contenedor con usuario sin privilegios (uid 1000), sin capabilities, `no-new-privileges`, seccomp de Docker, raiz de solo lectura, sin binarios setuid, 256 procesos, 2 CPU y 2 GB de RAM sin swap. Solo `/home/agent` persiste; `/tmp` es memoria.
+
+**Red.** Por defecto solo existe loopback. Al crear el sandbox puedes indicar hasta 20 dominios HTTPS exactos:
+
+```json
+{"action":"create","requestId":"UUID_NUEVO","name":"agente","project":"demo","template":"agent37-base","egress":["registry.npmjs.org"]}
+```
+
+En ese caso el sandbox se conecta a una red interna propia cuyo unico destino es su proxy de salida. El proxy acepta solo `CONNECT` al puerto 443 de esos dominios, resuelve el DNS, rechaza direcciones privadas y se conecta a la IP ya comprobada. Ignorar las variables `HTTPS_PROXY` no da acceso: no hay otra ruta. La accion `egress` y el dashboard muestran las ultimas 100 decisiones. La politica no se puede cambiar despues de crear el sandbox.
+
+**Pruebas de ataque.** `npm run test:sandbox` crea contenedores reales e intenta escalar privilegios, escribir en la raiz, agotar procesos y memoria, y salir de la red por IP directa, DNS, puertos, metadata y gateway. Tarda algo mas de dos minutos porque incluye el limite de 120 segundos, y necesita salida a `example.com`.
+
+**Limites que debes conocer:**
+
+- El acceso al socket de Docker equivale a root en el host. Quien comprometa el proceso de Harbor controla el host; no lo expongas a internet.
+- Con `runc` el sandbox comparte el kernel del host. Es adecuado para agentes propios, no para codigo hostil de terceros. Para eso instala gVisor o Kata y define `HARBOR_DOCKER_RUNTIME`; Harbor lo pasa a Docker, pero esa combinacion no esta probada aqui.
+- La allowlist filtra por dominio, no por contenido: un dominio permitido que acepte subidas permite exfiltrar datos, y el proxy no descifra TLS ni detecta domain fronting.
+- El volumen no tiene cuota de disco: un sandbox puede llenar el disco del host.
+- Solo la plantilla Linux. No hay previews, terminal web ni auto-sleep.
+- El registro de red vive en el contenedor del proxy: rota y se pierde al eliminar el sandbox.
+
+Si alguien borra el contenedor fuera de Harbor, "Consultar estado" lo marca como fallido y el volumen `harbor-<uuid>-home` se conserva hasta que elimines el sandbox.
+
 ## Flujo funcional
+
+Los recursos, precios, terminal web y previews de esta seccion corresponden a Agent37.
 
 1. Crea un sandbox Linux, Claude Code o Codex. Es un recurso real y facturable: 2 vCPU, 4 GB RAM y 4 GB de disco en Estados Unidos.
 2. Ejecuta un comando. El servidor llama al sandbox, nunca ejecuta la orden localmente. La salida aparece al finalizar, no en streaming.
@@ -70,6 +106,8 @@ Genera el enlace para el puerto 3000. Los procesos en segundo plano siguen la po
 
 ## Eficiencia y limites
 
+El auto-sleep y la facturacion se refieren a Agent37.
+
 - Un servicio Next.js, sin Redis, Kubernetes, workers ni pools precalentados.
 - Pool PostgreSQL de cinco conexiones y bloqueo por sandbox para serializar operaciones.
 - Auto-sleep a los cinco minutos. El disco sigue facturandose mientras se conserve.
@@ -83,7 +121,7 @@ Genera el enlace para el puerto 3000. Los procesos en segundo plano siguen la po
 
 ## Errores y recuperacion
 
-Las creaciones se reservan en PostgreSQL antes de llamar al proveedor. La cuota y la reserva son atomicas. El UUID local se envia como `Idempotency-Key`: si se pierde la respuesta, "Recuperar creacion" reutiliza el mismo UUID y cuerpo, sin solicitar otra instancia dentro de la ventana del proveedor. Tras 23 horas no se reintenta automaticamente: reconcilia la instancia con `metadata.harbor_id` en Agent37 y con la fila local antes de liberar reservas. No borres una reserva sin comprobar que no hay recursos remotos.
+Las creaciones se reservan en PostgreSQL antes de llamar al proveedor. La cuota y la reserva son atomicas. El UUID local se envia como `Idempotency-Key`: si se pierde la respuesta, "Recuperar creacion" reutiliza el mismo UUID y cuerpo, sin solicitar otra instancia dentro de la ventana del proveedor. Tras 23 horas no se reintenta automaticamente: reconcilia la instancia con `metadata.harbor_id` en Agent37 y con la fila local antes de liberar reservas. No borres una reserva sin comprobar que no hay recursos remotos. Con Docker el nombre del contenedor deriva del UUID, asi que puedes reintentar sin limite de tiempo o descartar la reserva desde el dashboard.
 
 Los comandos tienen un UUID persistido enviado como `name` al proveedor. Una respuesta incierta deja el resultado como `unknown`; una caida del servidor puede dejarlo como `running`. Ambos bloquean nuevos comandos. Inspecciona la terminal web o deten el sandbox para interrumpir el trabajo y desbloquearlo. Nunca repitas un comando incierto a ciegas.
 
@@ -93,7 +131,7 @@ Las operaciones de ciclo de vida se pueden volver a consultar despues de una cai
 
 `GET /api/control`: configuracion publica minima; recursos e historial solamente con sesion o Bearer valido.
 
-`POST /api/control`: JSON discriminado por `action`. Admite `create`, `inspect`, `start`, `stop`, `delete`, `exec`, `read`, `write` y `preview`.
+`POST /api/control`: JSON discriminado por `action`. Admite `create`, `inspect`, `start`, `stop`, `delete`, `exec`, `read`, `write`, `preview` y `egress` (registro de red, solo Docker).
 
 Los clientes backend pueden usar `Authorization: Bearer <CONTROL_API_KEY>`. Los clientes de navegador usan cookie HttpOnly/SameSite=Strict y validacion del origen en las mutaciones. Nunca uses `AGENT37_API_KEY` en el navegador.
 
@@ -118,7 +156,7 @@ Las pruebas unitarias usan un transporte HTTP falso, exclusivamente dentro de te
 TEST_DATABASE_URL=postgresql://.../base_dedicada_de_tests npm test
 ```
 
-Las pruebas de integracion crean y limpian solamente sus propios registros; usa una base dedicada. No crean recursos remotos ni realizan cargos.
+Las pruebas de integracion crean y limpian solamente sus propios registros; usa una base dedicada. No crean recursos remotos ni realizan cargos. Las pruebas del runtime Docker se ejecutan aparte con `npm run test:sandbox`.
 
 ## Despliegue
 

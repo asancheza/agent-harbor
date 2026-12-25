@@ -26,6 +26,8 @@ CREATE TABLE IF NOT EXISTS harbor_sandboxes (
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE harbor_sandboxes ADD COLUMN IF NOT EXISTS provider text NOT NULL DEFAULT 'agent37';
+ALTER TABLE harbor_sandboxes ADD COLUMN IF NOT EXISTS egress text[] NOT NULL DEFAULT '{}';
 CREATE TABLE IF NOT EXISTS harbor_runs (
   id uuid PRIMARY KEY,
   sandbox_id uuid NOT NULL REFERENCES harbor_sandboxes(id),

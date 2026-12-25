@@ -2,8 +2,9 @@ import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { db, sandboxLimit, withLock } from "./db";
 import { AppError } from "./errors";
-import { fileCommand, provider, type SandboxProvider } from "./provider";
-import type { Action, CreateAction, Run, Sandbox } from "./contracts";
+import { sandboxId } from "./docker-provider";
+import { assertSupported, fileCommand, provider, type SandboxProvider } from "./provider";
+import type { Action, CreateAction, ProviderName, Run, Sandbox } from "./contracts";
 
 export async function dashboard() {
   const [sandboxes, runs] = await Promise.all([
@@ -13,7 +14,7 @@ export async function dashboard() {
   return { sandboxes: sandboxes.rows, runs: runs.rows, limit: sandboxLimit() };
 }
 
-async function reserve(input: CreateAction): Promise<Sandbox> {
+async function reserve(input: CreateAction, name: ProviderName): Promise<Sandbox> {
   const client = await db().connect();
   try {
     await client.query("BEGIN");
@@ -21,7 +22,7 @@ async function reserve(input: CreateAction): Promise<Sandbox> {
     const existing = await client.query<Sandbox>("SELECT * FROM harbor_sandboxes WHERE id=$1", [input.requestId]);
     if (existing.rowCount) {
       const row = existing.rows[0];
-      if (row.name !== input.name || row.project !== input.project || row.template !== input.template) {
+      if (row.name !== input.name || row.project !== input.project || row.template !== input.template || row.egress.join() !== (input.egress ?? []).join()) {
         throw new AppError("El identificador ya se uso con otra solicitud.", 409, "idempotency_conflict");
       }
       if (row.status === "deleted") throw new AppError("Esta solicitud ya fue eliminada. Crea una nueva.", 409, "deleted_request");
@@ -30,9 +31,10 @@ async function reserve(input: CreateAction): Promise<Sandbox> {
     }
     const count = await client.query<{ count: number }>("SELECT count(*)::int AS count FROM harbor_sandboxes WHERE status <> 'deleted'");
     if (count.rows[0].count >= sandboxLimit()) throw new AppError("Limite de sandboxes alcanzado. Los detenidos y pendientes tambien reservan espacio.", 409, "quota_exceeded");
+    assertSupported(input, name);
     const result = await client.query<Sandbox>(
-      "INSERT INTO harbor_sandboxes(id,name,project,template) VALUES($1,$2,$3,$4) RETURNING *",
-      [input.requestId, input.name, input.project, input.template],
+      "INSERT INTO harbor_sandboxes(id,name,project,template,provider,egress) VALUES($1,$2,$3,$4,$5,$6) RETURNING *",
+      [input.requestId, input.name, input.project, input.template, name, input.egress ?? []],
     );
     await client.query("COMMIT");
     return result.rows[0];
@@ -57,13 +59,16 @@ async function rememberError(client: PoolClient, id: string, error: unknown) {
   await client.query("UPDATE harbor_sandboxes SET error=$2,updated_at=now() WHERE id=$1", [id, message]);
 }
 
-export async function act(input: Action, adapter: SandboxProvider = provider()): Promise<unknown> {
+export async function act(input: Action, override?: SandboxProvider): Promise<unknown> {
   if (input.action === "create") {
-    const reserved = await reserve(input);
+    const target = override ?? provider();
+    const reserved = await reserve(input, target.name);
+    const adapter = override ?? provider(reserved.provider);
     return withLock(reserved.id, async (client) => {
       const current = await client.query<Sandbox>("SELECT * FROM harbor_sandboxes WHERE id=$1", [reserved.id]);
       if (current.rows[0].provider_id) return current.rows[0];
-      if (Date.now() - new Date(reserved.created_at).getTime() > 23 * 60 * 60 * 1000) {
+      // Docker names are deterministic, so only the remote provider has an idempotency window.
+      if (reserved.provider !== "docker" && Date.now() - new Date(reserved.created_at).getTime() > 23 * 60 * 60 * 1000) {
         throw new AppError("La ventana segura de reintento ha vencido. Reconcila la instancia en Agent37; no crees otra a ciegas.", 409, "create_expired");
       }
       try {
@@ -79,6 +84,12 @@ export async function act(input: Action, adapter: SandboxProvider = provider()):
     const result = await client.query<Sandbox>("SELECT * FROM harbor_sandboxes WHERE id=$1 AND status <> 'deleted'", [input.id]);
     const sandbox = result.rows[0];
     if (!sandbox) throw new AppError("Sandbox no encontrado.", 404, "not_found");
+    const adapter = override ?? provider(sandbox.provider);
+    if (!sandbox.provider_id && sandbox.provider === "docker" && input.action === "delete") {
+      const id = sandboxId(sandbox.id);
+      await adapter.lifecycle(id, "delete");
+      return update(client, sandbox.id, id, "deleted");
+    }
     if (!sandbox.provider_id) throw new AppError("Creacion sin confirmar. Reintenta la solicitud original para recuperar la misma instancia.", 409, "create_pending");
     try {
       if (input.action === "inspect") {
@@ -93,6 +104,7 @@ export async function act(input: Action, adapter: SandboxProvider = provider()):
         }
       }
       if (input.action === "preview") return { url: await adapter.preview(sandbox.provider_id, input.port) };
+      if (input.action === "egress") return { allowed: sandbox.egress, events: await adapter.egress(sandbox.provider_id) };
       const active = await client.query("SELECT 1 FROM harbor_runs WHERE sandbox_id=$1 AND status IN ('running','unknown') LIMIT 1", [input.id]);
       if (active.rowCount && input.action !== "stop" && input.action !== "delete") {
         throw new AppError("Hay un comando activo o sin confirmar. Inspecciona la terminal o deten el sandbox antes de continuar.", 409, "run_pending");

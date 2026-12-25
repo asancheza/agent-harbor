@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import Link from "next/link";
 import ThemeToggle from "@/components/theme-toggle";
-import { templates, type DashboardData, type Run, type Sandbox } from "@/lib/contracts";
+import { templates, type DashboardData, type EgressEvent, type ProviderName, type Run, type Sandbox } from "@/lib/contracts";
 
 type View = "sandboxes" | "templates" | "activity" | "settings";
 
@@ -47,6 +47,16 @@ function Status({ status }: { status: string }) {
   return <span className={`status status-${status}`}><i />{labels[status] ?? status}</span>;
 }
 
+const specs: Record<ProviderName, string[]> = {
+  agent37: ["2 vCPU", "4 GB RAM", "4 GB disk"],
+  docker: ["2 CPU", "2 GB RAM", "disco local"],
+};
+const reasons: Record<string, string> = {
+  allowlist: "en la allowlist", host_not_allowed: "dominio no permitido", port_not_allowed: "puerto no permitido",
+  private_address: "dirección privada", dns_failed: "DNS sin respuesta", connect_failed: "conexión fallida",
+  https_only: "solo HTTPS", invalid_target: "destino no válido",
+};
+
 export default function Home() {
   const [data, setData] = useState<DashboardData | null>(null);
   const [view, setView] = useState<View>("sandboxes");
@@ -67,6 +77,8 @@ export default function Home() {
   const [login, setLogin] = useState(false);
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
+  const [egress, setEgress] = useState("");
+  const [network, setNetwork] = useState<EgressEvent[] | null>(null);
   const [project, setProject] = useState("Mi proyecto");
   const [template, setTemplate] = useState<(typeof templates)[number]["id"]>("agent37-base");
 
@@ -102,11 +114,20 @@ export default function Home() {
 
   const sandboxes = data?.sandboxes ?? [];
   const runs = data?.runs ?? [];
+  const local = data?.provider === "docker";
+  const available = templates.filter((item) => !local || item.id === "agent37-base");
   const ready = Boolean(data?.authenticated && data.providerReady);
   const running = sandboxes.filter((item) => item.status === "running").length;
   const resting = sandboxes.filter((item) => ["sleeping", "stopped"].includes(item.status)).length;
   const filtered = sandboxes.filter((item) => `${item.name} ${item.project}`.toLowerCase().includes(filter.toLowerCase()));
   const selectedRuns = selected ? runs.filter((run) => run.sandbox_id === selected.id) : [];
+
+  function select(sandbox: Sandbox) {
+    setSelected(sandbox);
+    setOutput(null);
+    setPreview("");
+    setNetwork(null);
+  }
 
   function openCreate(value = template) {
     setCreateId(crypto.randomUUID());
@@ -117,17 +138,18 @@ export default function Home() {
   async function create(event: FormEvent) {
     event.preventDefault();
     await perform(async () => {
-      const result = await request<Sandbox>("/api/control", { action: "create", requestId: createId, name, project, template });
-      setSelected(result);
+      const result = await request<Sandbox>("/api/control", { action: "create", requestId: createId, name, project, template, ...(local ? { egress: egress.split(/[\s,]+/).filter(Boolean) } : {}) });
+      select(result);
       setCreating(false);
       setName("");
+      setEgress("");
       setView("sandboxes");
       setNotice("Sandbox creado. Los archivos de ~/workspace se conservan al detenerlo.");
     });
   }
 
   async function lifecycle(sandbox: Sandbox, action: "start" | "stop" | "delete" | "inspect") {
-    if (action === "delete" && !window.confirm(`Eliminar "${sandbox.name}" destruye sus archivos y termina su consumo. ¿Continuar?`)) return;
+    if (action === "delete" && !window.confirm(`Eliminar "${sandbox.name}" destruye sus archivos${sandbox.provider === "docker" ? "" : " y termina su consumo"}. ¿Continuar?`)) return;
     if (action === "stop" && !window.confirm("Detener interrumpe los procesos activos, pero conserva los archivos. ¿Continuar?")) return;
     await perform(async () => {
       await request("/api/control", { action, id: sandbox.id });
@@ -146,6 +168,14 @@ export default function Home() {
       if (result.exit_code !== 0) throw new Error(`El comando terminó con código ${result.exit_code}. ${result.stderr}`);
       if (action === "read") setFileContent(result.stdout);
       if (action === "write") setNotice("Archivo guardado en el workspace persistente.");
+    });
+  }
+
+  async function loadNetwork() {
+    if (!selected) return;
+    await perform(async () => {
+      const result = await request<{ events: EgressEvent[] }>("/api/control", { action: "egress", id: selected.id });
+      setNetwork(result.events);
     });
   }
 
@@ -171,8 +201,8 @@ export default function Home() {
           ] as const).map(([key, icon, label]) => <button key={key} className={`nav-item ${view === key ? "active" : ""}`} onClick={() => setView(key)}><Icon name={icon} />{label}{key === "sandboxes" && <span className="nav-count">{sandboxes.length}</span>}</button>)}
         </nav>
         <div className="sidebar-bottom">
-          <div className="efficiency-tip"><Icon name="leaf" /><strong>Menos idle. Más ideas.</strong><p>El cómputo descansa contigo. El almacenamiento se conserva y sigue teniendo coste.</p></div>
-          <a className="docs-link" href="https://www.agent37.com/docs" target="_blank" rel="noreferrer">Documentación del runtime <Icon name="external" size={14} /></a>
+          <div className="efficiency-tip"><Icon name="leaf" /><strong>{local ? "Tu host. Tus reglas." : "Menos idle. Más ideas."}</strong><p>{local ? "Sin red salvo los dominios que permitas. Detén lo que no uses." : "El cómputo descansa contigo. El almacenamiento se conserva y sigue teniendo coste."}</p></div>
+          <a className="docs-link" href={local ? "https://docs.docker.com/engine/security/" : "https://www.agent37.com/docs"} target="_blank" rel="noreferrer">Documentación del runtime <Icon name="external" size={14} /></a>
           <button className="operator" onClick={() => data?.authenticated ? perform(async () => { await request("/api/session", undefined, "DELETE"); }) : setLogin(true)}><span className="operator-avatar"><Icon name="lock" size={16} /></span><span>{data?.authenticated ? "Operador conectado" : "Acceso del operador"}<small>{data?.authenticated ? "Cerrar sesión" : "Iniciar sesión"}</small></span></button>
         </div>
       </aside>
@@ -184,7 +214,7 @@ export default function Home() {
           {notice && <div className="alert notice" role="status">{notice}</div>}
           {data && !data.configured && <div className="setup-banner"><Icon name="lock" /><div><strong>Tu workspace está listo para configurar.</strong><p>Falta {data.missing.join(", ")}. Añade los valores en <code>.env.local</code>, ejecuta la migración y reinicia el servidor.</p></div><button className="button small" onClick={() => setView("settings")}>Ver configuración <Icon name="arrow" size={14} /></button></div>}
           {data?.configured && !data.authenticated && <div className="setup-banner"><Icon name="lock" /><div><strong>Conecta con tu workspace.</strong><p>Inicia sesión para consultar tus recursos. No se muestran datos de otros operadores.</p></div><button className="button primary small" onClick={() => setLogin(true)}>Iniciar sesión</button></div>}
-          {data?.authenticated && !data.providerReady && <div className="setup-banner"><Icon name="settings" /><div><strong>Falta la credencial del proveedor.</strong><p>Configura AGENT37_API_KEY en el servidor. No se crean recursos ni se simula ejecución.</p></div></div>}
+          {data?.authenticated && !data.providerReady && <div className="setup-banner"><Icon name="settings" /><div><strong>{local ? "Docker no responde." : "Falta la credencial del proveedor."}</strong><p>{local ? "Inicia Docker o revisa DOCKER_SOCKET en el servidor." : "Configura AGENT37_API_KEY en el servidor."} No se crean recursos ni se simula ejecución.</p></div></div>}
 
           <div className="page-heading"><div><span className="eyebrow">BUILD SOMETHING THAT WORKS.</span><h1>{({ sandboxes: "Un hogar para tus agentes.", templates: "Empieza con lo esencial.", activity: "Cada ejecución, a la vista.", settings: "Pequeño por diseño." })[view]}</h1><p>{({ sandboxes: "Entornos aislados, archivos persistentes y cómputo bajo demanda.", templates: "Imágenes preinstaladas. Sin reinstalar herramientas en cada sesión.", activity: "Resultados reales y errores explícitos. Sin métricas inventadas.", settings: "Un servicio, una base de datos y un runtime intercambiable." })[view]}</p></div>{view === "sandboxes" && <button className="button primary" disabled={!ready || busy || sandboxes.length >= (data?.limit ?? 3)} onClick={() => openCreate()}><Icon name="plus" size={17} />Crear sandbox</button>}</div>
 
@@ -192,44 +222,45 @@ export default function Home() {
             <div className="metrics">
               <Metric icon="cube" label="Sandboxes" value={String(sandboxes.length)} detail={`de ${data?.limit ?? 3} espacios disponibles`} />
               <Metric icon="activity" label="En ejecución" value={String(running)} detail="Estado observado; actualiza para consultar" />
-              <Metric icon="leaf" label="En reposo" value={String(resting)} detail="Sin cómputo · almacenamiento con coste" />
+              <Metric icon="leaf" label="En reposo" value={String(resting)} detail={local ? "Sin cómputo · archivos conservados" : "Sin cómputo · almacenamiento con coste"} />
               <Metric icon="terminal" label="Comandos recientes" value={String(runs.length)} detail="Últimos 30 resultados persistidos" />
             </div>
             <div className="resource-toolbar"><h2>Tus sandboxes <span>{sandboxes.length}</span></h2><div><input aria-label="Buscar sandboxes" placeholder="Buscar nombre o proyecto…" value={filter} onChange={(event) => setFilter(event.target.value)} /><button className="button small" disabled={busy} onClick={() => perform(reload)}><Icon name="refresh" size={15} />Actualizar lista</button></div></div>
             {filtered.length > 0 ? <div className="table-wrap"><table className="resource-table"><caption className="sr-only">Sandboxes del workspace</caption><thead><tr><th scope="col">Nombre / proyecto</th><th scope="col">Estado</th><th scope="col">Plantilla</th><th scope="col">Recursos</th><th scope="col">Acciones</th></tr></thead><tbody>{filtered.map((sandbox) => <tr className={selected?.id === sandbox.id ? "selected" : ""} key={sandbox.id}>
-              <td><button className="name-button" onClick={() => { setSelected(sandbox); setOutput(null); setPreview(""); }}>{sandbox.name}</button><small>{sandbox.project}</small>{sandbox.error && <p className="card-error">{sandbox.error}</p>}</td>
+              <td><button className="name-button" onClick={() => select(sandbox)}>{sandbox.name}</button><small>{sandbox.project}</small>{sandbox.error && <p className="card-error">{sandbox.error}</p>}</td>
               <td><Status status={sandbox.status} /></td>
               <td>{templates.find((item) => item.id === sandbox.template)?.name}</td>
-              <td><div className="resource-spec"><span>2 vCPU</span><span>4 GB RAM</span><span>4 GB disk</span></div></td>
-              <td><button className="button small" aria-label={`Inspeccionar ${sandbox.name}`} onClick={() => { setSelected(sandbox); setOutput(null); setPreview(""); }}>Inspeccionar <Icon name="arrow" size={14} /></button></td>
-            </tr>)}</tbody></table></div> : <div className="empty-state"><div className="empty-illustration"><span><Icon name="cube" size={28} /></span></div><span className="eyebrow">PERSONAL WORKSPACE</span><h2>{filter ? "Ningún resultado." : "Tu próximo entorno empieza aquí."}</h2><p>{filter ? "Prueba otro nombre o proyecto." : "Crea un entorno, conecta tus herramientas y deja que tu agente trabaje. Tus archivos estarán aquí cuando vuelvas."}</p>{!filter && <button className="button primary" disabled={!ready || busy} onClick={() => openCreate()}><Icon name="plus" size={16} />Crear tu primer sandbox</button>}<div className="empty-features"><span><Icon name="lock" size={14} />Aislamiento del proveedor</span><span><Icon name="leaf" size={14} />Auto-sleep</span><span><Icon name="terminal" size={14} />Tu harness</span></div></div>}
+              <td><div className="resource-spec">{specs[sandbox.provider].map((item) => <span key={item}>{item}</span>)}</div></td>
+              <td><button className="button small" aria-label={`Inspeccionar ${sandbox.name}`} onClick={() => select(sandbox)}>Inspeccionar <Icon name="arrow" size={14} /></button></td>
+            </tr>)}</tbody></table></div> : <div className="empty-state"><div className="empty-illustration"><span><Icon name="cube" size={28} /></span></div><span className="eyebrow">PERSONAL WORKSPACE</span><h2>{filter ? "Ningún resultado." : "Tu próximo entorno empieza aquí."}</h2><p>{filter ? "Prueba otro nombre o proyecto." : "Crea un entorno, conecta tus herramientas y deja que tu agente trabaje. Tus archivos estarán aquí cuando vuelvas."}</p>{!filter && <button className="button primary" disabled={!ready || busy} onClick={() => openCreate()}><Icon name="plus" size={16} />Crear tu primer sandbox</button>}<div className="empty-features"><span><Icon name="lock" size={14} />{local ? "Red denegada por defecto" : "Aislamiento del proveedor"}</span><span><Icon name="leaf" size={14} />{local ? "Tu propio host" : "Auto-sleep"}</span><span><Icon name="terminal" size={14} />Tu harness</span></div></div>}
 
             {selected && <section className="detail-panel">
-              <div className="detail-heading"><div><span className="eyebrow">{selected.project}</span><h2>{selected.name}</h2><code>{selected.provider_id ?? selected.id}</code></div><div className="detail-actions"><button className="button small" disabled={busy || !ready || !selected.provider_id} onClick={() => lifecycle(selected, "inspect")}><Icon name="refresh" size={14} />Consultar estado</button>{["stopped", "sleeping"].includes(selected.status) && <button className="button small" disabled={busy || !ready} onClick={() => lifecycle(selected, "start")}>Iniciar</button>}<button className="button small" disabled={busy || !ready || !selected.provider_id} onClick={() => lifecycle(selected, "stop")}>Detener</button><button className="button danger small" disabled={busy || !ready || !selected.provider_id} onClick={() => lifecycle(selected, "delete")}>Eliminar</button></div></div>
+              <div className="detail-heading"><div><span className="eyebrow">{selected.project}</span><h2>{selected.name}</h2><code>{selected.provider_id ?? selected.id}</code></div><div className="detail-actions"><button className="button small" disabled={busy || !ready || !selected.provider_id} onClick={() => lifecycle(selected, "inspect")}><Icon name="refresh" size={14} />Consultar estado</button>{["stopped", "sleeping"].includes(selected.status) && <button className="button small" disabled={busy || !ready} onClick={() => lifecycle(selected, "start")}>Iniciar</button>}<button className="button small" disabled={busy || !ready || !selected.provider_id} onClick={() => lifecycle(selected, "stop")}>Detener</button><button className="button danger small" disabled={busy || !ready || (!selected.provider_id && selected.provider !== "docker")} onClick={() => lifecycle(selected, "delete")}>{selected.provider_id || selected.provider !== "docker" ? "Eliminar" : "Descartar"}</button></div></div>
               {!selected.provider_id ? <div className="pending-panel"><p>La creación no está confirmada. Recupera la misma solicitud sin duplicar recursos; no se libera su reserva a ciegas.</p><button className="button" disabled={busy || !ready} onClick={() => perform(async () => {
-                await request("/api/control", { action: "create", requestId: selected.id, name: selected.name, project: selected.project, template: selected.template });
+                await request("/api/control", { action: "create", requestId: selected.id, name: selected.name, project: selected.project, template: selected.template, ...(selected.egress.length ? { egress: selected.egress } : {}) });
               })}>Recuperar creación</button></div> : <>
                 <div className="tabs"><button className={tab === "terminal" ? "active" : ""} onClick={() => setTab("terminal")}>Comandos</button><button className={tab === "files" ? "active" : ""} onClick={() => setTab("files")}>Archivos</button></div>
                 {tab === "terminal" ? <div className="terminal-panel"><div className="terminal-top"><span><i /><i /><i /></span><code>shell · límite de 120 s · salida al finalizar</code></div><form onSubmit={(event) => { event.preventDefault(); run("exec"); }}><label htmlFor="command">Comando remoto</label><div className="command-line"><span>$</span><input id="command" value={command} onChange={(event) => setCommand(event.target.value)} autoComplete="off" spellCheck={false} /><button className="button primary small" disabled={busy || !ready || !["running", "sleeping"].includes(selected.status) || !command.trim()}>{busy ? "Ejecutando…" : "Ejecutar"}</button></div></form><pre aria-live="polite">{output ? `${output.stdout}${output.stderr ? `\n[stderr]\n${output.stderr}` : ""}\n\n[exit ${output.exit_code ?? "sin confirmar"}${output.truncated ? " · salida truncada" : ""}]` : "La salida del comando aparecerá aquí.\nLos comandos se ejecutan en el sandbox, nunca en este servidor."}</pre></div> : <div className="files-panel"><label htmlFor="file-path">Ruta relativa a ~/workspace</label><input id="file-path" value={filePath} onChange={(event) => setFilePath(event.target.value)} /><label htmlFor="file-content">Contenido de texto · máximo 64 KiB</label><textarea id="file-content" rows={9} value={fileContent} onChange={(event) => setFileContent(event.target.value)} spellCheck={false} /><div><button className="button small" disabled={busy || !ready} onClick={() => run("read")}>Leer archivo</button><button className="button primary small" disabled={busy || !ready} onClick={() => run("write")}>Guardar archivo</button></div></div>}
+                {selected.provider === "docker" ? <div className="network-panel"><div className="network-heading"><Icon name="lock" size={17} /><div><strong>{selected.egress.length ? "Salida HTTPS limitada" : "Sin acceso a la red"}</strong><p>{selected.egress.length ? selected.egress.join(", ") : "El sandbox solo tiene loopback. La política se fija al crearlo."}</p></div>{selected.egress.length > 0 && <button className="button small" disabled={busy || !ready} onClick={loadNetwork}>{network ? "Actualizar registro" : "Ver registro"}</button>}</div>{network && (network.length ? <ul>{network.map((event, index) => <li key={index}><span className={event.decision}>{event.decision === "allow" ? "Permitido" : "Bloqueado"}</span><code>{event.host || "—"}:{event.port}</code><small>{reasons[event.reason] ?? event.reason} · {new Date(event.time).toLocaleTimeString("es")}</small></li>)}</ul> : <p>Todavía no hay conexiones.</p>)}</div> : <>
                 <div className="preview-toolbar"><Icon name="external" size={17} /><label htmlFor="port">Preview HTTPS</label><input id="port" type="number" min={1} max={65535} value={port} onChange={(event) => setPort(Number(event.target.value))} /><button className="button small" disabled={busy || !ready} onClick={() => openPreview(port)}>Generar enlace</button><button className="button small" disabled={busy || !ready} onClick={() => openPreview(7681)}>Terminal web</button>{preview && <a className="button primary small" href={preview} target="_blank" rel="noreferrer">Abrir enlace <Icon name="external" size={13} /></a>}</div>
-                <p className="detail-note">La terminal web usa el runtime del proveedor. Inicia sesión allí con tu cuenta de Claude o Codex. Un trabajo autónomo de más de cinco minutos necesita otra política de reposo; este MVP no lo gestiona.</p>
+                <p className="detail-note">La terminal web usa el runtime del proveedor. Inicia sesión allí con tu cuenta de Claude o Codex. Un trabajo autónomo de más de cinco minutos necesita otra política de reposo; este MVP no lo gestiona.</p></>}
                 {selectedRuns.length > 0 && <div className="recent-runs"><h3>Ejecuciones recientes</h3>{selectedRuns.slice(0, 5).map((run) => <button key={run.id} onClick={() => { setOutput(run); setTab("terminal"); }}><code>{run.command.startsWith("python3 -c") ? "Operación de archivo" : run.command}</code><Status status={run.status} /></button>)}</div>}
               </>}
             </section>}
-            <div className="bottom-note"><Icon name="leaf" size={17} /><span>Sin pools esperando trabajo. Sin Kubernetes. Sin procesos permanentes por agente.</span><span className="muted">Powered by Agent37</span></div>
+            <div className="bottom-note"><Icon name="leaf" size={17} /><span>Sin pools esperando trabajo. Sin Kubernetes. Sin procesos permanentes por agente.</span><span className="muted">{local ? "Docker en tu host" : "Powered by Agent37"}</span></div>
           </>}
 
-          {view === "templates" && <div className="template-grid">{templates.map((item) => <article className="template-card" key={item.id}><span className="template-mark large">{item.mark}</span><span className="eyebrow">PREINSTALLED HARNESS</span><h2>{item.name}</h2><p>{item.detail}. Los modelos se pagan con tu cuenta; el uso administrado está desactivado.</p><div className="resource-spec"><span>2 vCPU</span><span>4 GB RAM</span></div><button className="button" disabled={!ready || busy || sandboxes.length >= (data?.limit ?? 3)} onClick={() => openCreate(item.id)}>Usar plantilla <Icon name="arrow" size={16} /></button></article>)}</div>}
+          {view === "templates" && <div className="template-grid">{available.map((item) => <article className="template-card" key={item.id}><span className="template-mark large">{item.mark}</span><span className="eyebrow">PREINSTALLED HARNESS</span><h2>{item.name}</h2><p>{item.detail}. Los modelos se pagan con tu cuenta; el uso administrado está desactivado.</p><div className="resource-spec">{specs[data?.provider ?? "agent37"].slice(0, 2).map((spec) => <span key={spec}>{spec}</span>)}</div><button className="button" disabled={!ready || busy || sandboxes.length >= (data?.limit ?? 3)} onClick={() => openCreate(item.id)}>Usar plantilla <Icon name="arrow" size={16} /></button></article>)}</div>}
 
           {view === "activity" && <section className="activity-panel"><div className="resource-toolbar"><h2>Últimos resultados</h2><button className="button small" disabled={busy} onClick={() => perform(reload)}><Icon name="refresh" size={14} />Actualizar</button></div>{runs.length ? runs.map((run) => <article className="activity-row" key={run.id}><div><Status status={run.status} /><code>{run.command.startsWith("python3 -c") ? "Operación de archivo" : run.command}</code><small>{sandboxes.find((item) => item.id === run.sandbox_id)?.name ?? "Sandbox eliminado"} · {new Date(run.created_at).toLocaleString("es")} · {run.duration_ms === null ? "duración sin confirmar" : `${(run.duration_ms / 1000).toFixed(1)} s de petición, no facturación`}</small></div><details><summary>Ver salida</summary><pre>{run.stdout}{run.stderr && `\n${run.stderr}`}{run.truncated && "\n[Salida truncada]"}</pre></details></article>) : <div className="simple-empty"><Icon name="activity" size={32} /><h2>Aún no hay ejecuciones.</h2><p>Los resultados se guardan en PostgreSQL, incluso si cierras la pestaña.</p></div>}</section>}
 
-          {view === "settings" && <div className="settings-grid"><section className="settings-card"><span className="eyebrow">SERVER CONFIGURATION</span><h2>Conexiones</h2><p>Los secretos permanecen en el servidor. Nunca se envían al navegador ni se guardan en el repositorio.</p>{["DATABASE_URL", "ADMIN_PASSWORD", "AUTH_SECRET", "APP_ORIGIN", "AGENT37_API_KEY"].map((key) => <div className="config-row" key={key}><code>{key}</code><span className={key === "AGENT37_API_KEY" ? data?.providerReady ? "config-ok" : "muted" : data?.configured ? "config-ok" : "muted"}>{key === "AGENT37_API_KEY" ? data?.providerReady ? "Configurado" : "Pendiente" : data?.configured ? "Configurado" : "Revisa .env.local"}</span></div>)}<p>Consulta <code>README.md</code> para iniciar PostgreSQL, migrar el esquema y proteger el despliegue.</p></section><section className="settings-card"><span className="eyebrow">EFFICIENCY DEFAULTS</span><h2>Límites con intención.</h2><div className="config-row"><span>Máximo de sandboxes</span><strong>{data?.limit ?? 3}</strong></div><div className="config-row"><span>Suspensión por inactividad</span><strong>5 minutos</strong></div><div className="config-row"><span>Duración máxima de comandos</span><strong>120 segundos</strong></div><div className="config-row"><span>Previews privados</span><strong>5 minutos</strong></div><div className="config-row"><span>Modelos administrados</span><strong>Desactivados</strong></div><p>La cuota incluye entornos detenidos y creaciones sin confirmar. Los tiempos de petición no representan consumo facturado; consulta la factura del proveedor.</p></section></div>}
+          {view === "settings" && <div className="settings-grid"><section className="settings-card"><span className="eyebrow">SERVER CONFIGURATION</span><h2>Conexiones</h2><p>Los secretos permanecen en el servidor. Nunca se envían al navegador ni se guardan en el repositorio.</p>{["DATABASE_URL", "ADMIN_PASSWORD", "AUTH_SECRET", "APP_ORIGIN", local ? "DOCKER_SOCKET" : "AGENT37_API_KEY"].map((key) => <div className="config-row" key={key}><code>{key}</code><span className={["DOCKER_SOCKET", "AGENT37_API_KEY"].includes(key) ? data?.providerReady ? "config-ok" : "muted" : data?.configured ? "config-ok" : "muted"}>{["DOCKER_SOCKET", "AGENT37_API_KEY"].includes(key) ? data?.providerReady ? "Configurado" : "Pendiente" : data?.configured ? "Configurado" : "Revisa .env.local"}</span></div>)}<p>Consulta <code>README.md</code> para iniciar PostgreSQL, migrar el esquema y proteger el despliegue.</p></section><section className="settings-card"><span className="eyebrow">EFFICIENCY DEFAULTS</span><h2>Límites con intención.</h2><div className="config-row"><span>Máximo de sandboxes</span><strong>{data?.limit ?? 3}</strong></div><div className="config-row"><span>Suspensión por inactividad</span><strong>{local ? "Manual" : "5 minutos"}</strong></div><div className="config-row"><span>Duración máxima de comandos</span><strong>120 segundos</strong></div><div className="config-row"><span>{local ? "Red por defecto" : "Previews privados"}</span><strong>{local ? "Denegada" : "5 minutos"}</strong></div><div className="config-row"><span>Modelos administrados</span><strong>Desactivados</strong></div><p>La cuota incluye entornos detenidos y creaciones sin confirmar. Los tiempos de petición no representan consumo facturado{local ? "." : "; consulta la factura del proveedor."}</p></section></div>}
 
           <footer>Agent Harbor <span>Tu harness. Tu workspace. Menos infraestructura.</span><span>Un MVP funcional, no una plataforma multi-tenant.</span></footer>
         </div>
       </main>
 
-      {creating && <div className="modal-backdrop"><section className="modal" role="dialog" aria-modal="true" aria-labelledby="create-title"><button className="modal-close" aria-label="Cerrar" disabled={busy} onClick={() => setCreating(false)}><Icon name="close" /></button><span className="template-mark"><Icon name="cube" size={25} /></span><h2 id="create-title">Un nuevo espacio para construir.</h2><p>2 vCPU · 4 GB RAM · 4 GB persistentes.<br />Se creará un recurso real y facturable en Agent37.</p><form onSubmit={create}><label htmlFor="sandbox-name">Nombre del sandbox</label><input id="sandbox-name" required maxLength={60} placeholder="mi-coding-agent" value={name} onChange={(event) => setName(event.target.value)} disabled={busy} autoFocus /><label htmlFor="project">Proyecto</label><input id="project" required maxLength={60} value={project} onChange={(event) => setProject(event.target.value)} disabled={busy} /><label htmlFor="template">Plantilla</label><select id="template" value={template} onChange={(event) => setTemplate(event.target.value as typeof template)} disabled={busy}>{templates.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select><div className="modal-info"><Icon name="leaf" size={17} />Auto-sleep tras cinco minutos. El disco sigue teniendo coste en reposo.</div><button className="button primary full-width" disabled={busy || !ready}>{busy ? "Creando entorno…" : "Crear sandbox"}<Icon name="arrow" size={17} /></button></form>{error && <p className="card-error" role="alert">{error} Revisa la reserva en la lista antes de crear otro.</p>}</section></div>}
+      {creating && <div className="modal-backdrop"><section className="modal" role="dialog" aria-modal="true" aria-labelledby="create-title"><button className="modal-close" aria-label="Cerrar" disabled={busy} onClick={() => setCreating(false)}><Icon name="close" /></button><span className="template-mark"><Icon name="cube" size={25} /></span><h2 id="create-title">Un nuevo espacio para construir.</h2><p>{specs[data?.provider ?? "agent37"].join(" · ")}.<br />{local ? "Se creará un contenedor endurecido en tu host." : "Se creará un recurso real y facturable en Agent37."}</p><form onSubmit={create}><label htmlFor="sandbox-name">Nombre del sandbox</label><input id="sandbox-name" required maxLength={60} placeholder="mi-coding-agent" value={name} onChange={(event) => setName(event.target.value)} disabled={busy} autoFocus /><label htmlFor="project">Proyecto</label><input id="project" required maxLength={60} value={project} onChange={(event) => setProject(event.target.value)} disabled={busy} /><label htmlFor="template">Plantilla</label><select id="template" value={template} onChange={(event) => setTemplate(event.target.value as typeof template)} disabled={busy}>{available.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select>{local && <><label htmlFor="egress">Dominios HTTPS permitidos (opcional)</label><input id="egress" placeholder="registry.npmjs.org, api.github.com" value={egress} onChange={(event) => setEgress(event.target.value)} disabled={busy} autoComplete="off" spellCheck={false} /></>}<div className="modal-info"><Icon name="leaf" size={17} />{local ? "Vacío significa sin red. No se admiten comodines y no se puede cambiar después." : "Auto-sleep tras cinco minutos. El disco sigue teniendo coste en reposo."}</div><button className="button primary full-width" disabled={busy || !ready}>{busy ? "Creando entorno…" : "Crear sandbox"}<Icon name="arrow" size={17} /></button></form>{error && <p className="card-error" role="alert">{error} Revisa la reserva en la lista antes de crear otro.</p>}</section></div>}
       {login && <div className="modal-backdrop"><section className="modal login-modal" role="dialog" aria-modal="true" aria-labelledby="login-title"><button className="modal-close" aria-label="Cerrar" onClick={() => { setLogin(false); setPassword(""); }}><Icon name="close" /></button><span className="template-mark"><Icon name="lock" size={25} /></span><h2 id="login-title">Acceso al workspace.</h2><p>Usa la contraseña del operador configurada en el servidor.</p><form onSubmit={(event) => { event.preventDefault(); perform(async () => { await request("/api/session", { password }); setPassword(""); setLogin(false); }); }}><label htmlFor="password">Contraseña</label><input id="password" type="password" required autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} autoFocus /><button className="button primary full-width" disabled={busy || !data?.configured}>{busy ? "Conectando…" : "Iniciar sesión"}<Icon name="arrow" size={17} /></button></form>{error && <p className="card-error" role="alert">{error}</p>}</section></div>}
     </div>
   );

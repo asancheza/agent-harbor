@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { AppError } from "./errors";
-import type { CreateAction } from "./contracts";
+import { DockerProvider } from "./docker-provider";
+import type { CreateAction, EgressEvent, ProviderName } from "./contracts";
 
 const instanceSchema = z.object({
   id: z.string().regex(/^[a-z0-9]{10}$/),
@@ -12,11 +13,14 @@ const resultSchema = z.object({
 export type Instance = z.infer<typeof instanceSchema>;
 export type ExecResult = z.infer<typeof resultSchema>;
 export interface SandboxProvider {
+  readonly name: ProviderName;
+  ready(): Promise<boolean>;
   create(input: CreateAction): Promise<Instance>;
   inspect(id: string): Promise<Instance>;
   lifecycle(id: string, action: "start" | "stop" | "delete"): Promise<Instance>;
   exec(id: string, command: string, name: string): Promise<ExecResult>;
   preview(id: string, port: number): Promise<string>;
+  egress(id: string): Promise<EgressEvent[]>;
 }
 
 export function shellQuote(value: string): string {
@@ -24,6 +28,8 @@ export function shellQuote(value: string): string {
 }
 
 export class Agent37Provider implements SandboxProvider {
+  readonly name = "agent37" as const;
+
   constructor(private key: string, private transport: typeof fetch = fetch) {
     if (!key) throw new AppError("Configura AGENT37_API_KEY en el servidor.", 503, "provider_not_configured");
   }
@@ -67,6 +73,14 @@ export class Agent37Provider implements SandboxProvider {
     return result.data;
   }
 
+  async ready(): Promise<boolean> {
+    return true;
+  }
+
+  async egress(): Promise<EgressEvent[]> {
+    throw new AppError("Agent37 no expone el registro de red a Harbor.", 409, "egress_unsupported");
+  }
+
   async create(input: CreateAction): Promise<Instance> {
     return this.parse(instanceSchema, await this.request("", "POST", {
       name: input.name, template: input.template, type: "default", region: "us",
@@ -106,8 +120,28 @@ export class Agent37Provider implements SandboxProvider {
   }
 }
 
-export function provider(): SandboxProvider {
-  return new Agent37Provider(process.env.AGENT37_API_KEY ?? "");
+export function providerName(): ProviderName {
+  const value = process.env.HARBOR_PROVIDER || "agent37";
+  if (value !== "agent37" && value !== "docker") throw new AppError("HARBOR_PROVIDER debe ser agent37 o docker.", 503, "setup_required");
+  return value;
+}
+
+// Checked before reserving quota: a request the provider can never fulfil must not leave a pending row.
+export function assertSupported(input: CreateAction, name: ProviderName): void {
+  if (name === "agent37" && input.egress?.length) throw new AppError("La allowlist de red solo esta disponible con el runtime Docker.", 400, "egress_unsupported");
+  if (name === "docker" && input.template !== "agent37-base") throw new AppError("El runtime Docker solo admite la plantilla Linux.", 400, "template_unsupported");
+}
+
+export function provider(name: ProviderName = providerName()): SandboxProvider {
+  return name === "docker" ? new DockerProvider() : new Agent37Provider(process.env.AGENT37_API_KEY ?? "");
+}
+
+export async function providerReady(): Promise<boolean> {
+  try {
+    return await provider().ready();
+  } catch {
+    return false;
+  }
 }
 
 export function fileCommand(path: string, content?: string): string {

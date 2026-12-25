@@ -10,6 +10,8 @@
     "test": "tsx --test tests/*.test.ts",
     "build:pages": "node scripts/build-pages.mjs",
     "test:pages": "node --test tests/pages.test.mjs tests/pricing.test.mjs",
+    "test:sandbox": "tsx --test tests/sandbox.docker.ts",
+    "sandbox:image": "docker build -t agent-harbor-runtime:latest runtime",
     "db:migrate": "tsx --env-file=.env.local scripts/migrate.ts"
   },
   "dependencies": {

@@ -7,12 +7,17 @@ export const templates = [
 ] as const;
 
 export const templateSchema = z.enum(["agent37-base", "agent37-claude-code", "agent37-codex"]);
+const hostSchema = z.string().trim().toLowerCase().max(253).regex(
+  /^(?=.*[a-z])([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]$/,
+  "Usa dominios exactos, sin protocolo, puerto, IP ni comodines.",
+);
 export const createSchema = z.object({
   action: z.literal("create"),
   requestId: z.uuid(),
   name: z.string().trim().min(1).max(60),
   project: z.string().trim().min(1).max(60),
   template: templateSchema,
+  egress: z.array(hostSchema).max(20).transform((hosts) => [...new Set(hosts)].sort()).optional(),
 }).strict();
 const instanceId = z.uuid();
 const pathSchema = z.string().min(1).max(240).refine(
@@ -23,7 +28,7 @@ const pathSchema = z.string().min(1).max(240).refine(
 );
 export const actionSchema = z.discriminatedUnion("action", [
   createSchema,
-  z.object({ action: z.enum(["start", "stop", "delete", "inspect"]), id: instanceId }).strict(),
+  z.object({ action: z.enum(["start", "stop", "delete", "inspect", "egress"]), id: instanceId }).strict(),
   z.object({
     action: z.literal("exec"), id: instanceId, requestId: z.uuid(),
     command: z.string().trim().min(1).max(8192).refine((value) => !value.includes("\0")),
@@ -41,8 +46,12 @@ export const actionSchema = z.discriminatedUnion("action", [
 export type Action = z.infer<typeof actionSchema>;
 export type CreateAction = z.infer<typeof createSchema>;
 
+export type ProviderName = "agent37" | "docker";
+export type EgressEvent = { time: string; decision: "allow" | "deny"; host: string; port: number; reason: string };
 export type Sandbox = {
   id: string;
+  provider: ProviderName;
+  egress: string[];
   provider_id: string | null;
   name: string;
   project: string;
@@ -68,6 +77,7 @@ export type DashboardData = {
   configured: boolean;
   authenticated: boolean;
   missing: string[];
+  provider: ProviderName;
   providerReady: boolean;
   sandboxes: Sandbox[];
   runs: Run[];
