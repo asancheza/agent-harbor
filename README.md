@@ -165,3 +165,7 @@ Usa un proceso Node persistente (`npm run build && npm start`) y PostgreSQL priv
 No publiques el runtime bajo el origen del control plane ni compartas el acceso del operador entre clientes. Para ofrecer un SaaS faltan organizaciones/RBAC, claves por cliente, ledger de consumo facturable, cuotas de ejecucion globales, retencion y reconciliacion automatica. La cuota de este MVP limita instancias y almacenamiento reservado, **no es un tope monetario**: los previews, terminales y procesos desacoplados pueden mantener computo activo.
 
 El runtime usa los endpoints documentados de [Agent37](https://www.agent37.com/docs/quickstart.md). La interfaz `SandboxProvider` permite reemplazarlo sin cambiar el dashboard. Los contratos se validan en el servidor; cambios en la API del proveedor se muestran como error, no como exito.
+
+## Licencia
+
+[Apache 2.0](LICENSE). La fuente Inter tiene su propia licencia: [SIL OFL 1.1](public/design/Inter-LICENSE.txt).
